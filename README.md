@@ -10,6 +10,102 @@
 
 ---
 
+# 本版新增功能（1.1.0）
+
+- 网页投屏时可接收完整剧集队列
+- DLNA 播放结束后自动投送下一集
+- 支持设备原生 `SetNextAVTransportURI` 预载，失败时自动降级
+- 自动切集后同步网页当前集数
+- 启动时检查云端版本
+- 点击更新后自动下载 APK、校验 SHA-256 并打开安装页面
+
+第一次升级到包含更新功能的 `1.1.0` 仍需手动安装。安装完成后，后续版本才能通过应用内更新。
+
+自动续播还要求 MoonTV 网页端同步部署新版：
+
+```text
+src/lib/cast.client.ts
+src/app/play/page.tsx
+```
+
+网页点击投屏时需要在 `startCast.media` 中额外传递：
+
+```json
+{
+  "playlist": [
+    { "url": "第一集地址", "episode": "第1集" },
+    { "url": "第二集地址", "episode": "第2集" }
+  ],
+  "currentIndex": 0,
+  "autoPlayNext": true
+}
+```
+
+Android 自动切集后会向网页发送：
+
+```json
+{
+  "event": "castEpisodeChanged",
+  "episodeIndex": 1
+}
+```
+
+---
+
+# 云端更新部署
+
+Android 当前检查地址位于：
+
+```text
+app/src/main/java/com/xinye/maoying/AppConfig.kt
+```
+
+默认配置：
+
+```text
+http://123.57.21.41:3200/app/latest.json
+```
+
+服务器需要能访问：
+
+```text
+/app/latest.json
+/app/maoying-v1.2.0.apk
+```
+
+配置模板在：
+
+```text
+server/latest.json.example
+```
+
+每次发布新版本必须同时执行：
+
+1. 增加 `app/build.gradle.kts` 中的 `versionCode`。
+2. 修改 `versionName`。
+3. 使用原来的 `maoying-release.jks` 正式签名。
+4. 将正式 APK 上传到服务器。
+5. 计算 APK 的 SHA-256。
+6. 修改并上传 `latest.json`，最后再让用户检查更新。
+
+Windows PowerShell 计算 SHA-256：
+
+```powershell
+Get-FileHash .\maoying-v1.2.0.apk -Algorithm SHA256
+```
+
+Linux 计算 SHA-256：
+
+```bash
+sha256sum maoying-v1.2.0.apk
+```
+
+云端 `versionCode` 必须大于手机中已安装版本，否则不会显示更新弹窗。
+
+Android 不允许普通应用完全静默安装。猫影可以自动下载安装包并打开系统安装页面，但用户仍需在系统页面点击一次“安装”。
+
+---
+
 # 1. 项目整体架构
 
 猫影不是一个完整重写的原生影视 App，而是：

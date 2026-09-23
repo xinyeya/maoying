@@ -1,0 +1,12 @@
+{
+  "versionCode": 3,
+  "versionName": "1.2.0",
+  "apkUrl": "http://123.57.21.41:3200/app/maoying-v1.2.0.apk",
+  "title": "猫影发现新版本",
+  "changelog": [
+    "新增功能说明",
+    "修复已知问题"
+  ],
+  "forceUpdate": false,
+  "sha256": "替换为APK文件的SHA256"
+}

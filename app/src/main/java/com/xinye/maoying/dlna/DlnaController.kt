@@ -34,6 +34,35 @@ class DlnaController(private val device: DlnaDevice) {
         }
     }
 
+    fun setNextMedia(media: CastMedia): Boolean {
+        val metadata = buildDidlMetadata(media)
+        val arguments = linkedMapOf(
+            "InstanceID" to "0",
+            "NextURI" to media.url,
+            "NextURIMetaData" to metadata,
+        )
+
+        return try {
+            soap.invoke(device.avTransport, "SetNextAVTransportURI", arguments)
+            true
+        } catch (_: Exception) {
+            try {
+                soap.invoke(
+                    device.avTransport,
+                    "SetNextAVTransportURI",
+                    linkedMapOf(
+                        "InstanceID" to "0",
+                        "NextURI" to media.url,
+                        "NextURIMetaData" to "",
+                    ),
+                )
+                true
+            } catch (_: Exception) {
+                false
+            }
+        }
+    }
+
     fun play() {
         soap.invoke(
             device.avTransport,
@@ -79,6 +108,7 @@ class DlnaController(private val device: DlnaDevice) {
         return PositionInfo(
             currentSeconds = parseDlnaTime(findText(document, "RelTime")),
             durationSeconds = parseDlnaTime(findText(document, "TrackDuration")),
+            trackUri = findText(document, "TrackURI"),
         )
     }
 

@@ -23,9 +23,12 @@ import androidx.appcompat.app.AppCompatActivity
 import com.xinye.maoying.dlna.DlnaController
 import com.xinye.maoying.model.CastMedia
 import com.xinye.maoying.model.DlnaDevice
+import com.xinye.maoying.update.CloudUpdateManager
 import com.xinye.maoying.web.CastWebBridge
-import java.util.concurrent.ExecutorService
 import java.util.concurrent.Executors
+import java.util.concurrent.ScheduledExecutorService
+import java.util.concurrent.ScheduledFuture
+import java.util.concurrent.TimeUnit
 
 class MainActivity : AppCompatActivity(), CastWebBridge.Host {
 
@@ -33,14 +36,26 @@ class MainActivity : AppCompatActivity(), CastWebBridge.Host {
     private lateinit var pageProgress: ProgressBar
     private lateinit var rootContainer: FrameLayout
     private lateinit var bridge: CastWebBridge
+    private lateinit var updateManager: CloudUpdateManager
 
-    private val worker: ExecutorService = Executors.newSingleThreadExecutor()
+    private val worker: ScheduledExecutorService = Executors.newSingleThreadScheduledExecutor()
 
     @Volatile
     private var currentController: DlnaController? = null
 
     @Volatile
     private var currentDevice: DlnaDevice? = null
+
+    @Volatile
+    private var currentCastMedia: CastMedia? = null
+
+    @Volatile
+    private var manualStopRequested = false
+
+    private var castMonitorFuture: ScheduledFuture<*>? = null
+    private var lastPositionSeconds = 0L
+    private var lastDurationSeconds = 0L
+    private var seenPlayingSinceEpisodeStart = false
 
     private var pendingCastMedia: CastMedia? = null
     private var fullScreenView: View? = null
@@ -79,6 +94,7 @@ class MainActivity : AppCompatActivity(), CastWebBridge.Host {
         rootContainer = findViewById(R.id.rootContainer)
         webView = findViewById(R.id.webView)
         pageProgress = findViewById(R.id.pageProgress)
+        updateManager = CloudUpdateManager(this)
 
         configureWebView()
 
@@ -93,6 +109,21 @@ class MainActivity : AppCompatActivity(), CastWebBridge.Host {
         }
 
         webView.loadUrl(AppConfig.WEB_BASE_URL)
+        webView.postDelayed(
+            {
+                if (!isFinishing && !isDestroyed) {
+                    updateManager.checkForUpdates(silentWhenCurrent = true)
+                }
+            },
+            UPDATE_CHECK_DELAY_MS,
+        )
+    }
+
+    override fun onResume() {
+        super.onResume()
+        if (::updateManager.isInitialized) {
+            updateManager.onResume()
+        }
     }
 
     private fun configureWebView() {
@@ -196,6 +227,11 @@ class MainActivity : AppCompatActivity(), CastWebBridge.Host {
                 controller.play()
                 currentController = controller
                 currentDevice = device
+                currentCastMedia = media
+                manualStopRequested = false
+                resetCastMonitorState()
+                startCastMonitor()
+                schedulePrepareNextEpisode(controller, media)
             }
 
             runOnUiThread {
@@ -206,6 +242,8 @@ class MainActivity : AppCompatActivity(), CastWebBridge.Host {
                     Log.e(TAG, "投屏失败: ${device.friendlyName}", error)
                     currentController = null
                     currentDevice = null
+                    currentCastMedia = null
+                    stopCastMonitor()
                     bridge.sendState(
                         "error",
                         deviceName = device.friendlyName,
@@ -225,6 +263,11 @@ class MainActivity : AppCompatActivity(), CastWebBridge.Host {
             return
         }
 
+        if (command == "stop") {
+            manualStopRequested = true
+            stopCastMonitor()
+        }
+
         worker.execute {
             val result = runCatching {
                 when (command) {
@@ -242,13 +285,19 @@ class MainActivity : AppCompatActivity(), CastWebBridge.Host {
                         "play" -> bridge.sendState("playing", deviceName = device.friendlyName)
                         "pause" -> bridge.sendState("paused", deviceName = device.friendlyName)
                         "stop" -> {
+                            stopCastMonitor()
                             currentController = null
                             currentDevice = null
+                            currentCastMedia = null
                             bridge.sendState("stopped", deviceName = device.friendlyName)
                         }
                         "seek" -> bridge.sendState("playing", deviceName = device.friendlyName)
                     }
                 }.onFailure { error ->
+                    if (command == "stop") {
+                        manualStopRequested = false
+                        startCastMonitor()
+                    }
                     Log.e(TAG, "播控失败: $command", error)
                     bridge.sendState(
                         "error",
@@ -259,6 +308,169 @@ class MainActivity : AppCompatActivity(), CastWebBridge.Host {
                 }
             }
         }
+    }
+
+    private fun startCastMonitor() {
+        stopCastMonitor()
+        castMonitorFuture = worker.scheduleWithFixedDelay(
+            { pollCastState() },
+            CAST_MONITOR_INITIAL_DELAY_SECONDS,
+            CAST_MONITOR_INTERVAL_SECONDS,
+            TimeUnit.SECONDS,
+        )
+    }
+
+    private fun stopCastMonitor() {
+        castMonitorFuture?.cancel(false)
+        castMonitorFuture = null
+    }
+
+    private fun resetCastMonitorState() {
+        lastPositionSeconds = 0L
+        lastDurationSeconds = 0L
+        seenPlayingSinceEpisodeStart = false
+    }
+
+    private fun pollCastState() {
+        val controller = currentController ?: return
+        val media = currentCastMedia ?: return
+        if (manualStopRequested) return
+
+        val position = runCatching { controller.getPositionInfo() }
+            .onFailure { Log.d(TAG, "暂时无法读取投屏进度: ${it.message}") }
+            .getOrNull()
+
+        if (position != null) {
+            if (position.currentSeconds > 0) lastPositionSeconds = position.currentSeconds
+            if (position.durationSeconds > 0) lastDurationSeconds = position.durationSeconds
+
+            val nextIndex = media.currentIndex + 1
+            val nextUrl = media.playlist.getOrNull(nextIndex)?.url
+            if (
+                !nextUrl.isNullOrBlank() &&
+                position.trackUri.isNotBlank() &&
+                sameMediaUrl(position.trackUri, nextUrl)
+            ) {
+                adoptDeviceAdvancedEpisode(nextIndex)
+                return
+            }
+        }
+
+        val state = runCatching { controller.getTransportState().uppercase() }
+            .onFailure { Log.d(TAG, "暂时无法读取投屏状态: ${it.message}") }
+            .getOrNull()
+            ?: return
+
+        if (state == "PLAYING") seenPlayingSinceEpisodeStart = true
+
+        val stoppedAfterPlaying =
+            (state == "STOPPED" || state == "NO_MEDIA_PRESENT") &&
+                seenPlayingSinceEpisodeStart
+        val reachedNaturalEnd =
+            lastDurationSeconds > 0 &&
+                lastPositionSeconds >= (lastDurationSeconds - AUTO_NEXT_END_TOLERANCE_SECONDS)
+                    .coerceAtLeast(0)
+
+        if (stoppedAfterPlaying && reachedNaturalEnd) {
+            advanceToNextEpisode()
+            return
+        }
+
+    }
+
+    private fun adoptDeviceAdvancedEpisode(nextIndex: Int) {
+        val controller = currentController ?: return
+        val current = currentCastMedia ?: return
+        val next = current.mediaAt(nextIndex) ?: return
+
+        currentCastMedia = next
+        resetCastMonitorState()
+        seenPlayingSinceEpisodeStart = true
+        schedulePrepareNextEpisode(controller, next)
+
+        runOnUiThread {
+            bridge.sendEpisodeChanged(nextIndex)
+            bridge.sendState(
+                "playing",
+                deviceName = currentDevice?.friendlyName,
+                message = "已自动播放${next.episode.ifBlank { "下一集" }}",
+            )
+        }
+    }
+
+    private fun advanceToNextEpisode() {
+        val controller = currentController ?: return
+        val current = currentCastMedia ?: return
+        val nextIndex = current.currentIndex + 1
+        val next = current.mediaAt(nextIndex)
+
+        if (!current.autoPlayNext || next == null) {
+            stopCastMonitor()
+            val deviceName = currentDevice?.friendlyName
+            currentController = null
+            currentDevice = null
+            currentCastMedia = null
+            runOnUiThread {
+                bridge.sendState(
+                    "stopped",
+                    deviceName = deviceName,
+                    message = "已播放完最后一集",
+                )
+            }
+            return
+        }
+
+        val result = runCatching {
+            controller.setMedia(next)
+            controller.play()
+            currentCastMedia = next
+            resetCastMonitorState()
+            seenPlayingSinceEpisodeStart = true
+            schedulePrepareNextEpisode(controller, next)
+        }
+
+        runOnUiThread {
+            result.onSuccess {
+                bridge.sendEpisodeChanged(nextIndex)
+                bridge.sendState(
+                    "playing",
+                    deviceName = currentDevice?.friendlyName,
+                    message = "已自动播放${next.episode.ifBlank { "下一集" }}",
+                )
+            }.onFailure { error ->
+                Log.e(TAG, "自动播放下一集失败", error)
+                stopCastMonitor()
+                bridge.sendState(
+                    "error",
+                    deviceName = currentDevice?.friendlyName,
+                    message = "自动播放下一集失败：${error.message ?: "未知错误"}",
+                    errorCode = "AUTO_NEXT_FAILED",
+                )
+            }
+        }
+    }
+
+    private fun prepareNextEpisode(controller: DlnaController, media: CastMedia) {
+        if (!media.autoPlayNext) return
+        val next = media.mediaAt(media.currentIndex + 1) ?: return
+        val prepared = controller.setNextMedia(next)
+        Log.d(TAG, if (prepared) "设备已预载下一集" else "设备不支持预载，结束后自动切换")
+    }
+
+    private fun schedulePrepareNextEpisode(controller: DlnaController, media: CastMedia) {
+        worker.schedule(
+            {
+                if (currentController === controller && currentCastMedia?.currentIndex == media.currentIndex) {
+                    prepareNextEpisode(controller, media)
+                }
+            },
+            PREPARE_NEXT_DELAY_SECONDS,
+            TimeUnit.SECONDS,
+        )
+    }
+
+    private fun sameMediaUrl(left: String, right: String): Boolean {
+        return left.trim() == right.trim()
     }
 
     private fun isTrustedWebPage(uri: Uri): Boolean {
@@ -293,9 +505,15 @@ class MainActivity : AppCompatActivity(), CastWebBridge.Host {
     }
 
     override fun onDestroy() {
+        manualStopRequested = true
+        stopCastMonitor()
         currentController = null
         currentDevice = null
+        currentCastMedia = null
         worker.shutdownNow()
+        if (::updateManager.isInitialized) {
+            updateManager.destroy()
+        }
         webView.apply {
             stopLoading()
             loadUrl("about:blank")
@@ -308,5 +526,10 @@ class MainActivity : AppCompatActivity(), CastWebBridge.Host {
 
     companion object {
         private const val TAG = "CineCast"
+        private const val CAST_MONITOR_INITIAL_DELAY_SECONDS = 2L
+        private const val CAST_MONITOR_INTERVAL_SECONDS = 2L
+        private const val AUTO_NEXT_END_TOLERANCE_SECONDS = 8L
+        private const val PREPARE_NEXT_DELAY_SECONDS = 1L
+        private const val UPDATE_CHECK_DELAY_MS = 3_000L
     }
 }

@@ -9,6 +9,8 @@ import androidx.webkit.WebViewCompat
 import androidx.webkit.WebViewFeature
 import com.xinye.maoying.AppConfig
 import com.xinye.maoying.model.CastMedia
+import com.xinye.maoying.model.CastPlaylistItem
+import org.json.JSONArray
 import org.json.JSONObject
 
 class CastWebBridge(
@@ -70,6 +72,14 @@ class CastWebBridge(
         replyProxy?.postMessage(payload.toString())
     }
 
+    fun sendEpisodeChanged(episodeIndex: Int) {
+        val payload = JSONObject().apply {
+            put("event", "castEpisodeChanged")
+            put("episodeIndex", episodeIndex)
+        }
+        replyProxy?.postMessage(payload.toString())
+    }
+
     private fun handleMessage(raw: String) {
         try {
             val payload = JSONObject(raw)
@@ -81,6 +91,9 @@ class CastWebBridge(
                         sendState("error", message = "当前视频地址无法用于投屏", errorCode = "INVALID_MEDIA_URL")
                         return
                     }
+                    val playlist = parsePlaylist(mediaJson.optJSONArray("playlist"))
+                    val currentIndex = mediaJson.optInt("currentIndex", 0)
+                        .coerceIn(0, (playlist.size - 1).coerceAtLeast(0))
                     host.onStartCast(
                         CastMedia(
                             url = url,
@@ -88,6 +101,9 @@ class CastWebBridge(
                             episode = mediaJson.optString("episode"),
                             poster = mediaJson.optString("poster"),
                             currentTime = mediaJson.optDouble("currentTime", 0.0),
+                            playlist = playlist,
+                            currentIndex = currentIndex,
+                            autoPlayNext = mediaJson.optBoolean("autoPlayNext", false),
                         )
                     )
                 }
@@ -103,6 +119,27 @@ class CastWebBridge(
         } catch (error: Exception) {
             Log.e(TAG, "解析网页投屏消息失败: $raw", error)
             sendState("error", message = "投屏请求格式错误", errorCode = "BAD_BRIDGE_MESSAGE")
+        }
+    }
+
+    private fun parsePlaylist(array: JSONArray?): List<CastPlaylistItem> {
+        if (array == null) return emptyList()
+
+        return buildList {
+            for (index in 0 until array.length()) {
+                val item = array.optJSONObject(index) ?: continue
+                val itemUrl = item.optString("url").trim()
+                if (!itemUrl.startsWith("http://") && !itemUrl.startsWith("https://")) continue
+
+                add(
+                    CastPlaylistItem(
+                        url = itemUrl,
+                        title = item.optString("title"),
+                        episode = item.optString("episode"),
+                        poster = item.optString("poster"),
+                    )
+                )
+            }
         }
     }
 

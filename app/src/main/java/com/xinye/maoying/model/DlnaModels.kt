@@ -32,4 +32,5 @@ data class DlnaDevice(
 data class PositionInfo(
     val currentSeconds: Long = 0,
     val durationSeconds: Long = 0,
+    val trackUri: String = "",
 )

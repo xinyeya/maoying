@@ -60,6 +60,7 @@ class MainActivity : AppCompatActivity(), CastWebBridge.Host {
     private var pendingCastMedia: CastMedia? = null
     private var fullScreenView: View? = null
     private var fullScreenCallback: WebChromeClient.CustomViewCallback? = null
+    private var webBootstrapState = WebBootstrapState.INITIAL
 
     private val devicePickerLauncher = registerForActivityResult(
         ActivityResultContracts.StartActivityForResult()
@@ -96,6 +97,17 @@ class MainActivity : AppCompatActivity(), CastWebBridge.Host {
         pageProgress = findViewById(R.id.pageProgress)
         updateManager = CloudUpdateManager(this)
 
+        val lastCleanedVersion = getSharedPreferences(
+            WEB_CACHE_PREFERENCES,
+            MODE_PRIVATE,
+        ).getInt(WEB_CACHE_VERSION_KEY, -1)
+
+        webBootstrapState = if (lastCleanedVersion == BuildConfig.VERSION_CODE) {
+            WebBootstrapState.READY
+        } else {
+            WebBootstrapState.INITIAL
+        }
+
         configureWebView()
 
         bridge = CastWebBridge(webView, this)
@@ -108,7 +120,7 @@ class MainActivity : AppCompatActivity(), CastWebBridge.Host {
             ).show()
         }
 
-        webView.loadUrl(AppConfig.WEB_BASE_URL)
+        webView.loadUrl(buildFreshWebUrl())
         webView.postDelayed(
             {
                 if (!isFinishing && !isDestroyed) {
@@ -138,7 +150,7 @@ class MainActivity : AppCompatActivity(), CastWebBridge.Host {
             databaseEnabled = true
             mediaPlaybackRequiresUserGesture = false
             mixedContentMode = WebSettings.MIXED_CONTENT_COMPATIBILITY_MODE
-            cacheMode = WebSettings.LOAD_DEFAULT
+            cacheMode = WebSettings.LOAD_NO_CACHE
             allowFileAccess = false
             allowContentAccess = true
             builtInZoomControls = false
@@ -152,11 +164,66 @@ class MainActivity : AppCompatActivity(), CastWebBridge.Host {
             }
 
             override fun onPageFinished(view: WebView?, url: String?) {
+                val currentView = view ?: return
+
+                when (webBootstrapState) {
+                    WebBootstrapState.INITIAL -> {
+                        if (url?.startsWith(AppConfig.WEB_BASE_URL) == true) {
+                            webBootstrapState = WebBootstrapState.WAITING_FOR_BLANK
+                            currentView.evaluateJavascript(CLEAR_PWA_CACHE_SCRIPT, null)
+                            return
+                        }
+                    }
+
+                    WebBootstrapState.WAITING_FOR_BLANK -> {
+                        if (url == "about:blank") {
+                            webBootstrapState = WebBootstrapState.LOADING_FRESH
+                            currentView.settings.cacheMode = WebSettings.LOAD_NO_CACHE
+                            currentView.loadUrl(buildFreshWebUrl())
+                            return
+                        }
+                    }
+
+                    WebBootstrapState.LOADING_FRESH -> {
+                        if (url?.startsWith(AppConfig.WEB_BASE_URL) == true) {
+                            webBootstrapState = WebBootstrapState.READY
+
+                            getSharedPreferences(
+                                WEB_CACHE_PREFERENCES,
+                                MODE_PRIVATE,
+                            ).edit()
+                                .putInt(WEB_CACHE_VERSION_KEY, BuildConfig.VERSION_CODE)
+                                .apply()
+
+                            currentView.clearHistory()
+                            currentView.settings.cacheMode = WebSettings.LOAD_DEFAULT
+                        }
+                    }
+
+                    WebBootstrapState.READY -> {
+                        if (url?.startsWith(AppConfig.WEB_BASE_URL) == true) {
+                            currentView.settings.cacheMode = WebSettings.LOAD_DEFAULT
+                        }
+                    }
+                }
+
                 pageProgress.visibility = View.GONE
             }
 
-            override fun shouldOverrideUrlLoading(view: WebView?, request: WebResourceRequest?): Boolean {
+            override fun shouldOverrideUrlLoading(
+                view: WebView?,
+                request: WebResourceRequest?,
+            ): Boolean {
                 val uri = request?.url ?: return false
+
+                // 允许缓存清理流程进入空白页
+                if (
+                    webBootstrapState == WebBootstrapState.WAITING_FOR_BLANK &&
+                    uri.toString() == "about:blank"
+                ) {
+                    return false
+                }
+
                 return if (isTrustedWebPage(uri)) {
                     false
                 } else {
@@ -473,6 +540,12 @@ class MainActivity : AppCompatActivity(), CastWebBridge.Host {
         return left.trim() == right.trim()
     }
 
+    private fun buildFreshWebUrl(): String {
+        val separator = if (AppConfig.WEB_BASE_URL.contains("?")) "&" else "?"
+        return "${AppConfig.WEB_BASE_URL}${separator}maoying_app=" +
+            "${BuildConfig.VERSION_CODE}&t=${System.currentTimeMillis()}"
+    }
+
     private fun isTrustedWebPage(uri: Uri): Boolean {
         return (uri.scheme == "http" || uri.scheme == "https") && uri.host == AppConfig.WEB_HOST
     }
@@ -524,6 +597,13 @@ class MainActivity : AppCompatActivity(), CastWebBridge.Host {
         super.onDestroy()
     }
 
+    private enum class WebBootstrapState {
+        INITIAL,
+        WAITING_FOR_BLANK,
+        LOADING_FRESH,
+        READY,
+    }
+
     companion object {
         private const val TAG = "CineCast"
         private const val CAST_MONITOR_INITIAL_DELAY_SECONDS = 2L
@@ -531,5 +611,37 @@ class MainActivity : AppCompatActivity(), CastWebBridge.Host {
         private const val AUTO_NEXT_END_TOLERANCE_SECONDS = 8L
         private const val PREPARE_NEXT_DELAY_SECONDS = 1L
         private const val UPDATE_CHECK_DELAY_MS = 3_000L
+        private const val WEB_CACHE_PREFERENCES = "maoying_web_cache"
+        private const val WEB_CACHE_VERSION_KEY = "last_cleaned_app_version"
+        private val CLEAR_PWA_CACHE_SCRIPT = """
+            (async function() {
+                try {
+                    if ('serviceWorker' in navigator) {
+                        const registrations =
+                            await navigator.serviceWorker.getRegistrations();
+
+                        await Promise.all(
+                            registrations.map(function(registration) {
+                                return registration.unregister();
+                            })
+                        );
+                    }
+
+                    if ('caches' in window) {
+                        const cacheNames = await caches.keys();
+
+                        await Promise.all(
+                            cacheNames.map(function(cacheName) {
+                                return caches.delete(cacheName);
+                            })
+                        );
+                    }
+                } catch (error) {
+                    console.warn('清理网页缓存失败', error);
+                } finally {
+                    window.location.replace('about:blank');
+                }
+            })();
+        """.trimIndent()
     }
 }

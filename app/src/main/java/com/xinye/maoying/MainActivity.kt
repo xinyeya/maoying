@@ -1,11 +1,14 @@
 package com.xinye.maoying
 
+import android.Manifest
 import android.app.Activity
 import android.content.ActivityNotFoundException
 import android.content.Intent
 import android.graphics.Bitmap
 import android.net.Uri
+import android.os.Build
 import android.os.Bundle
+import android.content.pm.PackageManager
 import android.util.Log
 import android.view.View
 import android.view.ViewGroup
@@ -20,7 +23,11 @@ import android.widget.ProgressBar
 import android.widget.Toast
 import androidx.activity.result.contract.ActivityResultContracts
 import androidx.appcompat.app.AppCompatActivity
+import androidx.core.content.ContextCompat
+import androidx.media3.common.util.UnstableApi
 import com.xinye.maoying.dlna.DlnaController
+import com.xinye.maoying.download.DownloadMedia
+import com.xinye.maoying.download.DownloadRepository
 import com.xinye.maoying.model.CastMedia
 import com.xinye.maoying.model.DlnaDevice
 import com.xinye.maoying.update.CloudUpdateManager
@@ -30,6 +37,7 @@ import java.util.concurrent.ScheduledExecutorService
 import java.util.concurrent.ScheduledFuture
 import java.util.concurrent.TimeUnit
 
+@UnstableApi
 class MainActivity : AppCompatActivity(), CastWebBridge.Host {
 
     private lateinit var webView: WebView
@@ -61,6 +69,15 @@ class MainActivity : AppCompatActivity(), CastWebBridge.Host {
     private var fullScreenView: View? = null
     private var fullScreenCallback: WebChromeClient.CustomViewCallback? = null
     private var webBootstrapState = WebBootstrapState.INITIAL
+    private var pendingDownloadAction: (() -> Unit)? = null
+
+    private val notificationPermissionLauncher = registerForActivityResult(
+        ActivityResultContracts.RequestPermission()
+    ) {
+        val action = pendingDownloadAction
+        pendingDownloadAction = null
+        action?.invoke()
+    }
 
     private val devicePickerLauncher = registerForActivityResult(
         ActivityResultContracts.StartActivityForResult()
@@ -375,6 +392,72 @@ class MainActivity : AppCompatActivity(), CastWebBridge.Host {
                 }
             }
         }
+    }
+
+    override fun onStartDownload(media: DownloadMedia) {
+        ensureNotificationPermission {
+            bridge.sendDownloadState("preparing", "正在准备下载…")
+            DownloadRepository.enqueue(this, media) { result ->
+                result.onSuccess { id ->
+                    bridge.sendDownloadState(
+                        state = "queued",
+                        message = "已加入下载队列",
+                        id = id,
+                    )
+                    Toast.makeText(this, "已加入下载队列", Toast.LENGTH_SHORT).show()
+                }.onFailure { error ->
+                    bridge.sendDownloadState(
+                        state = "error",
+                        message = error.message ?: "无法创建下载任务",
+                    )
+                    Toast.makeText(this, error.message ?: "无法创建下载任务", Toast.LENGTH_LONG).show()
+                }
+            }
+        }
+    }
+
+    override fun onStartBatchDownload(items: List<DownloadMedia>) {
+        ensureNotificationPermission {
+            bridge.sendDownloadState(
+                state = "preparing",
+                message = "正在准备整季下载…",
+                done = 0,
+                total = items.size,
+            )
+            DownloadRepository.enqueueBatch(this, items) { done, total, result ->
+                val message = if (result.isSuccess) {
+                    "已加入 $done / $total 集"
+                } else {
+                    "第 $done 集加入失败：${result.exceptionOrNull()?.message ?: "未知错误"}"
+                }
+                bridge.sendDownloadState(
+                    state = if (done == total) "queued" else "preparing",
+                    message = message,
+                    id = result.getOrNull(),
+                    done = done,
+                    total = total,
+                )
+                if (done == total) {
+                    Toast.makeText(this, "整季下载任务已加入队列", Toast.LENGTH_SHORT).show()
+                }
+            }
+        }
+    }
+
+    override fun onOpenDownloads() {
+        startActivity(Intent(this, DownloadActivity::class.java))
+    }
+
+    private fun ensureNotificationPermission(action: () -> Unit) {
+        if (
+            Build.VERSION.SDK_INT < Build.VERSION_CODES.TIRAMISU ||
+            ContextCompat.checkSelfPermission(this, Manifest.permission.POST_NOTIFICATIONS) == PackageManager.PERMISSION_GRANTED
+        ) {
+            action()
+            return
+        }
+        pendingDownloadAction = action
+        notificationPermissionLauncher.launch(Manifest.permission.POST_NOTIFICATIONS)
     }
 
     private fun startCastMonitor() {

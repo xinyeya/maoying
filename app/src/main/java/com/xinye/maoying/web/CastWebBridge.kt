@@ -8,6 +8,7 @@ import androidx.webkit.WebMessageCompat
 import androidx.webkit.WebViewCompat
 import androidx.webkit.WebViewFeature
 import com.xinye.maoying.AppConfig
+import com.xinye.maoying.download.DownloadMedia
 import com.xinye.maoying.model.CastMedia
 import com.xinye.maoying.model.CastPlaylistItem
 import org.json.JSONArray
@@ -20,6 +21,9 @@ class CastWebBridge(
     interface Host {
         fun onStartCast(media: CastMedia)
         fun onCastCommand(command: String, value: Double?)
+        fun onStartDownload(media: DownloadMedia)
+        fun onStartBatchDownload(items: List<DownloadMedia>)
+        fun onOpenDownloads()
     }
 
     private var replyProxy: JavaScriptReplyProxy? = null
@@ -80,46 +84,88 @@ class CastWebBridge(
         replyProxy?.postMessage(payload.toString())
     }
 
+    fun sendDownloadState(
+        state: String,
+        message: String? = null,
+        id: String? = null,
+        done: Int? = null,
+        total: Int? = null,
+    ) {
+        val payload = JSONObject().apply {
+            put("event", "downloadStateChanged")
+            put("state", state)
+            if (!message.isNullOrBlank()) put("message", message)
+            if (!id.isNullOrBlank()) put("id", id)
+            if (done != null) put("done", done)
+            if (total != null) put("total", total)
+        }
+        replyProxy?.postMessage(payload.toString())
+    }
+
     private fun handleMessage(raw: String) {
         try {
             val payload = JSONObject(raw)
             when (payload.optString("action")) {
-                "startCast" -> {
-                    val mediaJson = payload.optJSONObject("media") ?: return
-                    val url = mediaJson.optString("url").trim()
-                    if (!url.startsWith("http://") && !url.startsWith("https://")) {
-                        sendState("error", message = "当前视频地址无法用于投屏", errorCode = "INVALID_MEDIA_URL")
-                        return
-                    }
-                    val playlist = parsePlaylist(mediaJson.optJSONArray("playlist"))
-                    val currentIndex = mediaJson.optInt("currentIndex", 0)
-                        .coerceIn(0, (playlist.size - 1).coerceAtLeast(0))
-                    host.onStartCast(
-                        CastMedia(
-                            url = url,
-                            title = mediaJson.optString("title"),
-                            episode = mediaJson.optString("episode"),
-                            poster = mediaJson.optString("poster"),
-                            currentTime = mediaJson.optDouble("currentTime", 0.0),
-                            playlist = playlist,
-                            currentIndex = currentIndex,
-                            autoPlayNext = mediaJson.optBoolean("autoPlayNext", false),
-                        )
-                    )
-                }
-
+                "startCast" -> handleStartCast(payload)
                 "castCommand" -> {
                     val command = payload.optString("command")
                     val value = if (payload.has("value")) payload.optDouble("value") else null
                     host.onCastCommand(command, value)
                 }
-
+                "startDownload" -> {
+                    val media = payload.optJSONObject("media")?.let(DownloadMedia::fromJson)
+                    if (media == null) {
+                        sendDownloadState("error", "下载参数不完整")
+                    } else {
+                        host.onStartDownload(media)
+                    }
+                }
+                "startSeasonDownload" -> {
+                    val array = payload.optJSONArray("items")
+                    val items = buildList {
+                        if (array != null) {
+                            for (index in 0 until array.length()) {
+                                array.optJSONObject(index)?.let(DownloadMedia::fromJson)?.let(::add)
+                            }
+                        }
+                    }
+                    if (items.isEmpty()) {
+                        sendDownloadState("error", "没有可下载的剧集")
+                    } else {
+                        host.onStartBatchDownload(items)
+                    }
+                }
+                "openDownloads" -> host.onOpenDownloads()
                 else -> Log.w(TAG, "未知消息: $raw")
             }
         } catch (error: Exception) {
-            Log.e(TAG, "解析网页投屏消息失败: $raw", error)
-            sendState("error", message = "投屏请求格式错误", errorCode = "BAD_BRIDGE_MESSAGE")
+            Log.e(TAG, "解析网页原生消息失败: $raw", error)
+            sendDownloadState("error", "原生请求格式错误")
         }
+    }
+
+    private fun handleStartCast(payload: JSONObject) {
+        val mediaJson = payload.optJSONObject("media") ?: return
+        val url = mediaJson.optString("url").trim()
+        if (!url.startsWith("http://") && !url.startsWith("https://")) {
+            sendState("error", message = "当前视频地址无法用于投屏", errorCode = "INVALID_MEDIA_URL")
+            return
+        }
+        val playlist = parsePlaylist(mediaJson.optJSONArray("playlist"))
+        val currentIndex = mediaJson.optInt("currentIndex", 0)
+            .coerceIn(0, (playlist.size - 1).coerceAtLeast(0))
+        host.onStartCast(
+            CastMedia(
+                url = url,
+                title = mediaJson.optString("title"),
+                episode = mediaJson.optString("episode"),
+                poster = mediaJson.optString("poster"),
+                currentTime = mediaJson.optDouble("currentTime", 0.0),
+                playlist = playlist,
+                currentIndex = currentIndex,
+                autoPlayNext = mediaJson.optBoolean("autoPlayNext", false),
+            )
+        )
     }
 
     private fun parsePlaylist(array: JSONArray?): List<CastPlaylistItem> {

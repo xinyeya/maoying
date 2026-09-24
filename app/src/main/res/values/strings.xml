@@ -1,3 +1,5 @@
 <resources>
     <string name="app_name">猫影</string>
+    <string name="download_channel_name">离线下载</string>
+    <string name="download_channel_description">显示猫影视频下载进度与完成状态</string>
 </resources>

@@ -28,6 +28,7 @@ import androidx.media3.common.util.UnstableApi
 import com.xinye.maoying.dlna.DlnaController
 import com.xinye.maoying.download.DownloadMedia
 import com.xinye.maoying.download.DownloadRepository
+import com.xinye.maoying.download.OfflinePlaybackHistory
 import com.xinye.maoying.model.CastMedia
 import com.xinye.maoying.model.DlnaDevice
 import com.xinye.maoying.update.CloudUpdateManager
@@ -150,6 +151,7 @@ class MainActivity : AppCompatActivity(), CastWebBridge.Host {
 
     override fun onResume() {
         super.onResume()
+        OfflinePlaybackHistory.syncPending(this)
         if (::updateManager.isInitialized) {
             updateManager.onResume()
         }
@@ -182,6 +184,9 @@ class MainActivity : AppCompatActivity(), CastWebBridge.Host {
 
             override fun onPageFinished(view: WebView?, url: String?) {
                 val currentView = view ?: return
+                if (url?.startsWith(AppConfig.WEB_BASE_URL) == true) {
+                    OfflinePlaybackHistory.syncPending(this@MainActivity)
+                }
 
                 when (webBootstrapState) {
                     WebBootstrapState.INITIAL -> {
@@ -420,25 +425,27 @@ class MainActivity : AppCompatActivity(), CastWebBridge.Host {
         ensureNotificationPermission {
             bridge.sendDownloadState(
                 state = "preparing",
-                message = "正在准备整季下载…",
+                message = "已在后台分批创建 ${items.size} 集下载任务",
                 done = 0,
                 total = items.size,
             )
+            var failures = 0
             DownloadRepository.enqueueBatch(this, items) { done, total, result ->
+                if (result.isFailure) failures++
                 val message = if (result.isSuccess) {
                     "已加入 $done / $total 集"
                 } else {
                     "第 $done 集加入失败：${result.exceptionOrNull()?.message ?: "未知错误"}"
                 }
                 bridge.sendDownloadState(
-                    state = if (done == total) "queued" else "preparing",
-                    message = message,
+                    state = if (done == total && failures > 0) "error" else if (done == total) "queued" else "preparing",
+                    message = if (done == total && failures > 0) "已创建 ${total - failures} / $total 集，$failures 集失败" else message,
                     id = result.getOrNull(),
                     done = done,
                     total = total,
                 )
                 if (done == total) {
-                    Toast.makeText(this, "整季下载任务已加入队列", Toast.LENGTH_SHORT).show()
+                    Toast.makeText(this, "已创建 ${total - failures} / $total 集下载任务", Toast.LENGTH_SHORT).show()
                 }
             }
         }

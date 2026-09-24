@@ -6,6 +6,8 @@ import android.content.Context
 import android.content.Intent
 import android.content.pm.PackageManager
 import android.os.Build
+import android.os.Handler
+import android.os.Looper
 import androidx.core.app.NotificationManagerCompat
 import androidx.core.content.ContextCompat
 import androidx.media3.common.util.UnstableApi
@@ -55,6 +57,9 @@ class DownloadStateListener(
 
     override fun onDownloadRemoved(downloadManager: DownloadManager, download: Download) {
         DownloadServerSync.syncDeleted(context, download)
+        Handler(Looper.getMainLooper()).post {
+            DownloadRepository.cleanTitleFilesAfterRemoval(context, download)
+        }
     }
 
     private fun contentIntent(): PendingIntent = PendingIntent.getActivity(

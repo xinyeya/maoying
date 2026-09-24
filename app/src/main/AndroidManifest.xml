@@ -17,6 +17,8 @@
 
     <application
         android:allowBackup="true"
+        android:fullBackupContent="@xml/download_backup_rules"
+        android:dataExtractionRules="@xml/download_data_extraction_rules"
         android:icon="@mipmap/ic_launcher"
         android:roundIcon="@mipmap/ic_launcher_round"
         android:label="@string/app_name"
@@ -37,6 +39,7 @@
 
         <activity
             android:name=".OfflinePlayerActivity"
+            android:configChanges="orientation|screenSize"
             android:exported="false"
             android:screenOrientation="unspecified" />
 

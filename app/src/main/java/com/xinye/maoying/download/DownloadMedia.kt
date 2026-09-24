@@ -14,6 +14,7 @@ data class DownloadMedia(
     val sourceName: String,
     val mediaId: String,
     val episodeId: String,
+    val totalEpisodes: Int,
     val quality: String,
 ) {
     val recordId: String
@@ -28,6 +29,7 @@ data class DownloadMedia(
         put("sourceName", sourceName)
         put("mediaId", mediaId)
         put("episodeId", episodeId)
+        put("totalEpisodes", totalEpisodes)
         put("quality", quality)
         put("createdAt", createdAt)
     }
@@ -50,6 +52,7 @@ data class DownloadMedia(
                 sourceName = json.optString("sourceName", source).trim().ifBlank { source },
                 mediaId = mediaId,
                 episodeId = json.optString("episodeId").trim(),
+                totalEpisodes = json.optInt("totalEpisodes", 1).coerceAtLeast(1),
                 quality = normalizeQuality(json.optString("quality", "720p")),
             )
         }
@@ -75,7 +78,9 @@ data class DownloadMetadata(
     val sourceName: String,
     val mediaId: String,
     val episodeId: String,
+    val totalEpisodes: Int,
     val quality: String,
+    val resolution: String,
     val createdAt: Long,
 ) {
     val displayTitle: String
@@ -93,7 +98,9 @@ data class DownloadMetadata(
                 sourceName = json.optString("sourceName"),
                 mediaId = json.optString("mediaId"),
                 episodeId = json.optString("episodeId"),
+                totalEpisodes = json.optInt("totalEpisodes", 1).coerceAtLeast(1),
                 quality = json.optString("quality", "720p"),
+                resolution = json.optString("resolution"),
                 createdAt = json.optLong("createdAt", System.currentTimeMillis()),
             )
         }.getOrNull()

@@ -6,6 +6,7 @@ import android.os.Handler
 import android.os.Looper
 import android.os.StatFs
 import androidx.media3.common.MediaItem
+import androidx.media3.common.C
 import androidx.media3.common.MimeTypes
 import androidx.media3.common.TrackSelectionParameters
 import androidx.media3.common.util.UnstableApi
@@ -115,7 +116,7 @@ object DownloadRepository {
                 .setTrackSelectionParameters(trackParameters)
                 .create(mediaItem)
         } catch (error: Exception) {
-            callback(Result.failure(error))
+            mainHandler.post { callback(Result.failure(error)) }
             return
         }
 
@@ -124,7 +125,9 @@ object DownloadRepository {
                 runCatching {
                     val request = helper.getDownloadRequest(
                         stableDownloadId(media),
-                        media.toMetadataJson().toString().toByteArray(Charsets.UTF_8),
+                        media.toMetadataJson().apply {
+                            put("resolution", selectedResolution(helper))
+                        }.toString().toByteArray(Charsets.UTF_8),
                     )
                     DownloadService.sendAddDownload(
                         appContext,
@@ -132,6 +135,7 @@ object DownloadRepository {
                         request,
                         false,
                     )
+                    DownloadCoverStore.saveInBackground(appContext, media)
                     request.id
                 }.also {
                     helper.release()
@@ -154,14 +158,22 @@ object DownloadRepository {
         onProgress: (done: Int, total: Int, lastResult: Result<String>) -> Unit,
     ) {
         if (items.isEmpty()) return
-        fun enqueueAt(index: Int) {
-            if (index >= items.size) return
-            enqueue(context, items[index]) { result ->
-                onProgress(index + 1, items.size, result)
-                enqueueAt(index + 1)
+        var next = 0
+        var running = 0
+        var done = 0
+        fun fillQueue() {
+            while (running < 2 && next < items.size) {
+                val media = items[next++]
+                running++
+                enqueue(context, media) { result ->
+                    running--
+                    done++
+                    onProgress(done, items.size, result)
+                    fillQueue()
+                }
             }
         }
-        enqueueAt(0)
+        mainHandler.post { fillQueue() }
     }
 
     fun allDownloads(context: Context): List<Download> {
@@ -229,19 +241,15 @@ object DownloadRepository {
     }
 
     fun pauseAll(context: Context) {
-        DownloadService.sendPauseDownloads(
-            context.applicationContext,
-            MaoyingDownloadService::class.java,
-            false,
-        )
+        allDownloads(context)
+            .filter { it.state == Download.STATE_DOWNLOADING || it.state == Download.STATE_QUEUED }
+            .forEach { pause(context, it.request.id) }
     }
 
     fun resumeAll(context: Context) {
-        DownloadService.sendResumeDownloads(
-            context.applicationContext,
-            MaoyingDownloadService::class.java,
-            false,
-        )
+        allDownloads(context)
+            .filter { it.state == Download.STATE_STOPPED && it.stopReason == STOP_REASON_USER_PAUSED }
+            .forEach { resume(context, it.request.id) }
     }
 
     fun setWifiOnly(context: Context, enabled: Boolean) {
@@ -262,6 +270,20 @@ object DownloadRepository {
 
     fun metadata(download: Download): DownloadMetadata? =
         DownloadMetadata.fromBytes(download.request.data)
+
+    fun cleanTitleFilesAfterRemoval(context: Context, removed: Download) {
+        val removedMetadata = metadata(removed) ?: return
+        val stillExists = allDownloads(context).any { current ->
+            val currentMetadata = metadata(current)
+            current.request.id != removed.request.id &&
+                currentMetadata != null &&
+                currentMetadata.source == removedMetadata.source &&
+                currentMetadata.mediaId == removedMetadata.mediaId
+        }
+        if (!stillExists) {
+            DownloadCoverStore.deleteTitleFiles(context, removedMetadata.source, removedMetadata.mediaId)
+        }
+    }
 
     fun stateLabel(download: Download): String = when (download.state) {
         Download.STATE_QUEUED -> "等待下载"
@@ -294,6 +316,29 @@ object DownloadRepository {
             "best" -> builder.clearVideoSizeConstraints()
         }
         return builder.build()
+    }
+
+    private fun selectedResolution(helper: DownloadHelper): String {
+        var maxHeight = 0
+        for (period in 0 until helper.periodCount) {
+            val mapped = helper.getMappedTrackInfo(period)
+            for (renderer in 0 until mapped.rendererCount) {
+                if (mapped.getRendererType(renderer) != C.TRACK_TYPE_VIDEO) continue
+                helper.getTrackSelections(period, renderer).forEach { selection ->
+                    for (track in 0 until selection.length()) {
+                        val format = selection.getFormat(track)
+                        val height = if (format.width > 0 && format.height > 0)
+                            minOf(format.width, format.height) else format.height
+                        maxHeight = maxOf(maxHeight, height)
+                    }
+                }
+            }
+        }
+        return when {
+            maxHeight >= 2160 -> "4K"
+            maxHeight > 0 -> "${maxHeight}P"
+            else -> ""
+        }
     }
 
     private fun stableDownloadId(media: DownloadMedia): String {

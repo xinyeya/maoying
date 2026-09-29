@@ -1,8 +1,8 @@
 <?xml version="1.0" encoding="utf-8"?>
 <network-security-config>
     <!--
-      当前 MoonTV 使用 HTTP 公网 IP，DLNA/UPnP 设备的 controlURL 也通常是局域网 HTTP。
-      后续网站迁移 HTTPS 后，仍需保留局域网 DLNA 所需的 cleartext 能力，
+      MoonTV 网站使用 HTTP 域名，DLNA/UPnP 设备的 controlURL 通常也是局域网 HTTP。
+      保留网站请求、下载和局域网投屏所需的 cleartext 能力，
       如果要进一步收紧可再按实际设备网段/域名调整。
     -->
     <base-config cleartextTrafficPermitted="true" />

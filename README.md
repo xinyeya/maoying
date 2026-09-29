@@ -2,7 +2,7 @@
 
 > 适用项目：猫影 Android App  
 > 当前正式包名：`com.xinye.maoying`  
-> 当前网站地址：`http://123.57.21.41:3200/`  
+> 当前网站地址：`http://tv.xinyehome.top/`
 > 当前架构：Android WebView + DLNA 原生投屏 + MoonTV 网页播放器  
 > 当前用途：私人使用 / 朋友使用  
 >
@@ -63,7 +63,7 @@ app/src/main/java/com/xinye/maoying/AppConfig.kt
 默认配置：
 
 ```text
-http://123.57.21.41:3200/app/latest.json
+http://tv.xinyehome.top/app/latest.json
 ```
 
 服务器需要能访问：

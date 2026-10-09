@@ -95,6 +95,12 @@ class OfflinePlayerActivity : AppCompatActivity() {
         root.addView(topBar, LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT))
         root.addView(playerView, LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, 0, 1f))
         setContentView(root)
+        onBackPressedDispatcher.addCallback(this, object : androidx.activity.OnBackPressedCallback(true) {
+            override fun handleOnBackPressed() {
+                if (fullscreen) setFullscreen(false) else finish()
+            }
+        })
+        applySafeArea(root) { fullscreen }
 
         val mediaSourceFactory = DefaultMediaSourceFactory(this)
             .setDataSourceFactory(DownloadRepository.getOfflineDataSourceFactory(this))
@@ -137,11 +143,6 @@ class OfflinePlayerActivity : AppCompatActivity() {
         player?.pause()
     }
 
-    @Deprecated("Deprecated in Java")
-    override fun onBackPressed() {
-        if (fullscreen) setFullscreen(false) else super.onBackPressed()
-    }
-
     private fun setFullscreen(enabled: Boolean) {
         fullscreen = enabled
         requestedOrientation = if (enabled) ActivityInfo.SCREEN_ORIENTATION_SENSOR_LANDSCAPE
@@ -152,6 +153,7 @@ class OfflinePlayerActivity : AppCompatActivity() {
                 View.SYSTEM_UI_FLAG_HIDE_NAVIGATION or View.SYSTEM_UI_FLAG_LAYOUT_FULLSCREEN or
                 View.SYSTEM_UI_FLAG_LAYOUT_HIDE_NAVIGATION or View.SYSTEM_UI_FLAG_LAYOUT_STABLE
         } else View.SYSTEM_UI_FLAG_VISIBLE
+        androidx.core.view.ViewCompat.requestApplyInsets(findViewById<android.view.ViewGroup>(android.R.id.content).getChildAt(0))
         if (enabled) window.addFlags(WindowManager.LayoutParams.FLAG_FULLSCREEN)
         else window.clearFlags(WindowManager.LayoutParams.FLAG_FULLSCREEN)
     }

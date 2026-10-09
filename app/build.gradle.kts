@@ -26,8 +26,8 @@ android {
         applicationId = "com.xinye.maoying"
         minSdk = 26
         targetSdk = 37
-        versionCode = 7
-        versionName = "1.2.2"
+        versionCode = 9
+        versionName = "1.2.4"
 
         testInstrumentationRunner = "androidx.test.runner.AndroidJUnitRunner"
     }

@@ -33,6 +33,7 @@ class CastDeviceActivity : AppCompatActivity() {
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
         setContentView(R.layout.activity_cast_device)
+        applySafeArea(findViewById<android.view.ViewGroup>(android.R.id.content).getChildAt(0))
 
         findViewById<ImageButton>(R.id.backButton).setOnClickListener { finish() }
         scanProgress = findViewById(R.id.scanProgress)

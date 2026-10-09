@@ -8,6 +8,7 @@ import android.graphics.Bitmap
 import android.net.Uri
 import android.os.Build
 import android.os.Bundle
+import android.content.pm.ActivityInfo
 import android.content.pm.PackageManager
 import android.util.Log
 import android.view.View
@@ -21,6 +22,7 @@ import android.webkit.WebViewClient
 import android.widget.FrameLayout
 import android.widget.ProgressBar
 import android.widget.Toast
+import androidx.activity.OnBackPressedCallback
 import androidx.activity.result.contract.ActivityResultContracts
 import androidx.appcompat.app.AppCompatActivity
 import androidx.core.content.ContextCompat
@@ -109,8 +111,14 @@ class MainActivity : AppCompatActivity(), CastWebBridge.Host {
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
         setContentView(R.layout.activity_main)
+        onBackPressedDispatcher.addCallback(this, object : OnBackPressedCallback(true) {
+            override fun handleOnBackPressed() {
+                handleBackNavigation()
+            }
+        })
 
         rootContainer = findViewById(R.id.rootContainer)
+        applySafeArea(rootContainer) { fullScreenView != null }
         webView = findViewById(R.id.webView)
         pageProgress = findViewById(R.id.pageProgress)
         updateManager = CloudUpdateManager(this)
@@ -268,6 +276,8 @@ class MainActivity : AppCompatActivity(), CastWebBridge.Host {
                 }
 
                 fullScreenView = view
+                requestedOrientation = ActivityInfo.SCREEN_ORIENTATION_SENSOR_LANDSCAPE
+                androidx.core.view.ViewCompat.requestApplyInsets(rootContainer)
                 fullScreenCallback = callback
                 webView.visibility = View.GONE
                 rootContainer.addView(
@@ -652,18 +662,19 @@ class MainActivity : AppCompatActivity(), CastWebBridge.Host {
         val view = fullScreenView ?: return
         rootContainer.removeView(view)
         fullScreenView = null
+        requestedOrientation = ActivityInfo.SCREEN_ORIENTATION_PORTRAIT
         webView.visibility = View.VISIBLE
         window.decorView.systemUiVisibility = View.SYSTEM_UI_FLAG_VISIBLE
+        androidx.core.view.ViewCompat.requestApplyInsets(rootContainer)
         fullScreenCallback?.onCustomViewHidden()
         fullScreenCallback = null
     }
 
-    @Deprecated("Deprecated in Java")
-    override fun onBackPressed() {
+    private fun handleBackNavigation() {
         when {
             fullScreenView != null -> hideCustomView()
             webView.canGoBack() -> webView.goBack()
-            else -> super.onBackPressed()
+            else -> finish()
         }
     }
 

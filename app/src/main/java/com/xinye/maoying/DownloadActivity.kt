@@ -175,6 +175,7 @@ class DownloadActivity : AppCompatActivity() {
         bottomBar.addView(pill("删除", true) { confirmDelete() }, LinearLayout.LayoutParams(0, dp(44), 1f))
         root.addView(bottomBar)
         setContentView(root)
+        applySafeArea(root)
     }
 
     private fun render() {

@@ -14,3 +14,9 @@
 .cxx
 local.properties
 
+
+# Generated release artifacts
+*.apk
+/release/
+/latest.json
+/.kotlin/
